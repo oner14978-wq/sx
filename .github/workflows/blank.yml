@@ -12,13 +12,13 @@ jobs:
         run: |
           fail() { echo "ERRO: $1"; exit 1; }
           N=$(ls p0* 2>/dev/null | wc -l)
-          [ "$N" -eq 7 ] || fail "encontrei $N partes, esperava 7 (p00 a p06): $(ls p0* 2>/dev/null | tr '\n' ' ')"
+          [ "$N" -eq 7 ] || fail "encontrei $N partes, esperava 7 (p00 a p06)"
           cat p0* > projeto.zip
           S=$(stat -c %s projeto.zip)
-          [ "$S" -eq 170563612 ] || fail "tamanho do ZIP é $S, esperado 170563612 (alguma parte faltando ou com tamanho errado: $(ls -l p0* | awk '{print $5}' | tr '\n' ' '))"
+          [ "$S" -eq 170563612 ] || fail "tamanho do ZIP é $S, esperado 170563612"
           unzip -q projeto.zip -d extraido > "$GITHUB_WORKSPACE/unzip.log" 2>&1 || { tail -n 10 "$GITHUB_WORKSPACE/unzip.log"; fail "unzip falhou"; }
           ROOT=$(dirname "$(find extraido -name settings.gradle | head -n1)")
-          [ -f "$ROOT/settings.gradle" ] || fail "settings.gradle não encontrado no ZIP"
+          [ -f "$ROOT/settings.gradle" ] || fail "settings.gradle não encontrado"
           echo "PROJ=$ROOT" >> $GITHUB_ENV
 
       - uses: actions/setup-java@v4
@@ -26,13 +26,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
       - name: 2 - Instalar SDK, NDK e CMake
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;24.0.8215888" "cmake;3.22.1" > "$GITHUB_WORKSPACE/sdk.log" 2>&1 \
-            || { echo "ERRO ao instalar SDK/NDK:"; tail -n 10 "$GITHUB_WORKSPACE/sdk.log"; exit 1; }
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SM" ] || SM=$(command -v sdkmanager) || { echo "ERRO: sdkmanager não encontrado (SDK=$SDK)"; exit 1; }
+          set +o pipefail
+          yes | "$SM" --licenses > "$GITHUB_WORKSPACE/lic.log" 2>&1
+          "$SM" "platforms;android-35" "build-tools;35.0.0" "ndk;24.0.8215888" "cmake;3.22.1" > "$GITHUB_WORKSPACE/sdk.log" 2>&1 \
+            || { echo "ERRO ao instalar SDK/NDK (últimas 10 linhas):"; tail -n 10 "$GITHUB_WORKSPACE/sdk.log"; exit 1; }
+          echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
+          echo "SDK/NDK OK"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -42,6 +46,7 @@ jobs:
         working-directory: ${{ env.PROJ }}
         run: |
           LOG="$GITHUB_WORKSPACE/build.log"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
           gradle assembleDebug --console=plain --no-daemon > "$LOG" 2>&1 && { echo "Build OK"; exit 0; }
           echo "===== ERRO (resumo, máx. 25 linhas) ====="
           grep -E "error:|^e: |What went wrong|Execution failed|FAILED|CMake Error|ninja: error|fatal error|Could not|not found" -A2 "$LOG" | head -n 25
