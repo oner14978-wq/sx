@@ -7,32 +7,61 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Juntar partes e extrair
+
+      - name: 1 - Juntar partes e extrair
         run: |
-          ls -l p0*
-          N=$(ls p0* | wc -l)
-          [ "$N" -eq 7 ] || { echo "ERRO: encontrei $N partes, esperava 7 (p00 a p06)"; exit 1; }
+          fail() { echo "ERRO: $1"; exit 1; }
+          N=$(ls p0* 2>/dev/null | wc -l)
+          [ "$N" -eq 7 ] || fail "encontrei $N partes, esperava 7 (p00 a p06): $(ls p0* 2>/dev/null | tr '\n' ' ')"
           cat p0* > projeto.zip
-          [ "$(stat -c %s projeto.zip)" -eq 170563612 ] || { echo "ERRO: tamanho do ZIP diferente de 170563612"; exit 1; }
-          unzip -q projeto.zip -d extraido
+          S=$(stat -c %s projeto.zip)
+          [ "$S" -eq 170563612 ] || fail "tamanho do ZIP é $S, esperado 170563612 (alguma parte faltando ou com tamanho errado: $(ls -l p0* | awk '{print $5}' | tr '\n' ' '))"
+          unzip -q projeto.zip -d extraido > "$GITHUB_WORKSPACE/unzip.log" 2>&1 || { tail -n 10 "$GITHUB_WORKSPACE/unzip.log"; fail "unzip falhou"; }
           ROOT=$(dirname "$(find extraido -name settings.gradle | head -n1)")
+          [ -f "$ROOT/settings.gradle" ] || fail "settings.gradle não encontrado no ZIP"
           echo "PROJ=$ROOT" >> $GITHUB_ENV
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: android-actions/setup-android@v3
-      - name: Instalar SDK, NDK e CMake
+
+      - name: 2 - Instalar SDK, NDK e CMake
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;24.0.8215888" "cmake;3.22.1"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;24.0.8215888" "cmake;3.22.1" > "$GITHUB_WORKSPACE/sdk.log" 2>&1 \
+            || { echo "ERRO ao instalar SDK/NDK:"; tail -n 10 "$GITHUB_WORKSPACE/sdk.log"; exit 1; }
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - name: Compilar APK (debug)
+
+      - name: 3 - Compilar APK (debug)
         working-directory: ${{ env.PROJ }}
-        run: gradle assembleDebug --stacktrace
+        run: |
+          LOG="$GITHUB_WORKSPACE/build.log"
+          gradle assembleDebug --console=plain --no-daemon > "$LOG" 2>&1 && { echo "Build OK"; exit 0; }
+          echo "===== ERRO (resumo, máx. 25 linhas) ====="
+          grep -E "error:|^e: |What went wrong|Execution failed|FAILED|CMake Error|ninja: error|fatal error|Could not|not found" -A2 "$LOG" | head -n 25
+          exit 1
+
+      - name: 4 - Conferir APK
+        run: |
+          ls "${{ env.PROJ }}"/app/build/outputs/apk/debug/*.apk > /dev/null 2>&1 || { echo "ERRO: APK não foi gerado"; exit 1; }
+
       - uses: actions/upload-artifact@v4
         with:
           name: PCGamesAndroid-debug-apk
           path: ${{ env.PROJ }}/app/build/outputs/apk/debug/*.apk
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: log-completo
+          path: |
+            build.log
+            sdk.log
+            unzip.log
+          if-no-files-found: ignore
